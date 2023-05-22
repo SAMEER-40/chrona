@@ -37,6 +37,8 @@ class Tracer:
         self._local = threading.local()
         self._epoch: float | None = None  # set on first event
 
+    # -- internal helpers -------------------------------------------------- #
+
     def _ensure_epoch(self) -> float:
         if self._epoch is None:
             self._epoch = time.perf_counter()
@@ -44,6 +46,23 @@ class Tracer:
 
     def _get_depth(self) -> int:
         return getattr(self._local, "depth", 0)
+
+    def _push(self) -> int:
+        """Increment nesting depth and return the depth before push."""
+        depth = self._get_depth()
+        self._local.depth = depth + 1
+        return depth
+
+    def _pop(self) -> None:
+        """Decrement nesting depth (clamped to 0)."""
+        self._local.depth = max(self._get_depth() - 1, 0)
+
+    def _record(self, event: TraceEvent) -> None:
+        with self._lock:
+            self._events.append(event)
+        self._pop()
+
+    # -- public API -------------------------------------------------------- #
 
     @property
     def events(self) -> list[TraceEvent]:
