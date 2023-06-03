@@ -48,21 +48,27 @@ class Tracer:
         return getattr(self._local, "depth", 0)
 
     def _push(self) -> int:
-        """Increment nesting depth and return the depth before push."""
         depth = self._get_depth()
         self._local.depth = depth + 1
         return depth
 
     def _pop(self) -> None:
-        """Decrement nesting depth (clamped to 0)."""
         self._local.depth = max(self._get_depth() - 1, 0)
+
+    # -- public API -------------------------------------------------------- #
+
+    def start_span(self, name: str, category: str = "function") -> _Span:
+        """Begin a new span and return a handle to close it later."""
+        epoch = self._ensure_epoch()
+        depth = self._push()
+        start = time.perf_counter()
+        return _Span(tracer=self, name=name, category=category,
+                      start=start, epoch=epoch, depth=depth)
 
     def _record(self, event: TraceEvent) -> None:
         with self._lock:
             self._events.append(event)
         self._pop()
-
-    # -- public API -------------------------------------------------------- #
 
     @property
     def events(self) -> list[TraceEvent]:
@@ -76,3 +82,43 @@ class Tracer:
             self._events.clear()
         self._epoch = None
         self._local.depth = 0
+
+
+class _Span:
+    """Context-manager handle returned by ``Tracer.start_span``."""
+
+    __slots__ = ("_tracer", "_name", "_category", "_start",
+                 "_epoch", "_depth")
+
+    def __init__(self, tracer: Tracer, name: str, category: str,
+                 start: float, epoch: float, depth: int) -> None:
+        self._tracer = tracer
+        self._name = name
+        self._category = category
+        self._start = start
+        self._epoch = epoch
+        self._depth = depth
+
+    def finish(self, **extra_args: Any) -> TraceEvent:
+        end = time.perf_counter()
+        start_us = (self._start - self._epoch) * 1_000_000
+        end_us = (end - self._epoch) * 1_000_000
+        event = TraceEvent(
+            name=self._name,
+            category=self._category,
+            start_us=start_us,
+            end_us=end_us,
+            duration_us=end_us - start_us,
+            depth=self._depth,
+            process_id=1,
+            thread_id=threading.get_ident(),
+            args=extra_args,
+        )
+        self._tracer._record(event)
+        return event
+
+    def __enter__(self) -> _Span:
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:  # noqa: ANN001
+        self.finish()
