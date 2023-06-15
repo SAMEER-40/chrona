@@ -29,6 +29,10 @@ class Tracer:
 
     Maintains a thread-local call stack to track nesting depth and records
     completed events into a thread-safe list.
+
+    Typical usage is through the module-level singleton returned by
+    ``get_global_tracer()``, but independent instances can be created for
+    isolation (e.g. testing).
     """
 
     def __init__(self) -> None:
@@ -81,6 +85,7 @@ class Tracer:
         with self._lock:
             self._events.clear()
         self._epoch = None
+        # depth is thread-local; only reset for the current thread
         self._local.depth = 0
 
 
@@ -117,8 +122,32 @@ class _Span:
         self._tracer._record(event)
         return event
 
+    # Allow use as a context manager
     def __enter__(self) -> _Span:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:  # noqa: ANN001
         self.finish()
+
+
+# -- module-level singleton ------------------------------------------------ #
+
+_global_tracer: Tracer | None = None
+_tracer_lock = threading.Lock()
+
+
+def get_global_tracer() -> Tracer:
+    """Return (and lazily create) the process-wide tracer instance."""
+    global _global_tracer
+    if _global_tracer is None:
+        with _tracer_lock:
+            if _global_tracer is None:
+                _global_tracer = Tracer()
+    return _global_tracer
+
+
+def reset_global_tracer() -> None:
+    """Replace the global tracer with a fresh instance (useful in tests)."""
+    global _global_tracer
+    with _tracer_lock:
+        _global_tracer = Tracer()
