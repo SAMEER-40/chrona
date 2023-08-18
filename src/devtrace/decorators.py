@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 from typing import Any, Callable, TypeVar, overload
 
 from devtrace.tracer import Tracer, get_global_tracer
