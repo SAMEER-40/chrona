@@ -9,6 +9,7 @@ Reference: https://docs.google.com/document/d/1CvAClvFfyA5R-PhYUmn5OOQtYMH4h6I0n
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Sequence
 
 from devtrace.tracer import TraceEvent
@@ -37,3 +38,18 @@ def events_to_chrome_json(events: Sequence[TraceEvent]) -> list[dict[str, Any]]:
             },
         })
     return chrome_events
+
+
+def write_trace_file(
+    events: Sequence[TraceEvent],
+    path: str | Path = "trace.json",
+) -> Path:
+    """Serialize events and write them to *path* as Chrome Trace JSON."""
+    path = Path(path)
+    chrome_events = events_to_chrome_json(events)
+    payload: dict[str, Any] = {
+        "traceEvents": chrome_events,
+        "displayTimeUnit": "ms",
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return path.resolve()
