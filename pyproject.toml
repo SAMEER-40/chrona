@@ -9,5 +9,8 @@ description = "Lightweight function tracing with Chrome DevTools timeline export
 requires-python = ">=3.10"
 license = {text = "MIT"}
 
+[project.scripts]
+devtrace = "devtrace.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
