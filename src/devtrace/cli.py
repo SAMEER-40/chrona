@@ -7,6 +7,7 @@ import runpy
 import sys
 from pathlib import Path
 
+from devtrace.exporter import write_trace_file
 from devtrace.tracer import get_global_tracer
 
 
@@ -71,7 +72,9 @@ def _run_script(script_path: str, output_path: str) -> None:
         print("devtrace: ensure your code uses @trace decorators or the Tracer API.", file=sys.stderr)
         sys.exit(0)
 
-    print(f"devtrace: captured {len(events)} events")
+    out = write_trace_file(events, output_path)
+    print(f"devtrace: wrote {len(events)} events to {out}")
+    print(f"devtrace: open in https://ui.perfetto.dev/ or chrome://tracing")
 
 
 if __name__ == "__main__":
