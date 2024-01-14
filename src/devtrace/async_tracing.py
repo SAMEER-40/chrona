@@ -44,3 +44,10 @@ def patch_event_loop(tracer: Tracer | None = None) -> None:
         return original_create_task(wrapper(), name=name, **kwargs)
 
     loop.create_task = _traced_create_task  # type: ignore[assignment]
+
+
+def unpatch_event_loop() -> None:
+    """Restore the original ``create_task`` if it was patched."""
+    loop = asyncio.get_event_loop()
+    if hasattr(loop.create_task, "__wrapped__"):
+        loop.create_task = loop.create_task.__wrapped__  # type: ignore[attr-defined]
