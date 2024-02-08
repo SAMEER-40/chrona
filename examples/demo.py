@@ -27,11 +27,23 @@ def fetch_orders(user_id: int) -> list[dict]:
 
 
 @trace
+def compute_summary(user: dict, orders: list[dict]) -> dict:
+    """Derive a summary from user + orders."""
+    time.sleep(0.02)
+    return {
+        "user": user["name"],
+        "order_count": len(orders),
+        "total_spent": sum(o["total"] for o in orders),
+    }
+
+
+@trace
 def build_dashboard(user_id: int) -> dict:
     """Top-level function that orchestrates nested calls."""
     user = fetch_user(user_id)
     orders = fetch_orders(user_id)
-    return {"user": user["name"], "order_count": len(orders)}
+    summary = compute_summary(user, orders)
+    return summary
 
 
 if __name__ == "__main__":
