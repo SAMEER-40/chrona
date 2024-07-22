@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>devtrace viewer</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, sans-serif; background: #1e1e2e; color: #cdd6f4; }
+header { background: #181825; padding: 12px 24px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid #313244; }
+header h1 { font-size: 16px; font-weight: 600; color: #89b4fa; }
+header .meta { font-size: 12px; color: #6c7086; }
+#toolbar { background: #181825; padding: 8px 24px; border-bottom: 1px solid #313244; display: flex; gap: 12px; align-items: center; }
+#toolbar button { background: #313244; color: #cdd6f4; border: 1px solid #45475a; border-radius: 4px; padding: 4px 12px; cursor: pointer; font-size: 12px; }
+#toolbar button:hover { background: #45475a; }
+#toolbar .info { font-size: 12px; color: #6c7086; margin-left: auto; }
+#timeline { overflow-x: auto; overflow-y: auto; position: relative; }
+canvas { display: block; }
+#tooltip { position: fixed; background: #313244; border: 1px solid #45475a; border-radius: 6px; padding: 8px 12px; font-size: 12px; pointer-events: none; display: none; z-index: 100; max-width: 400px; }
+#tooltip .tt-name { font-weight: 600; color: #89b4fa; margin-bottom: 4px; }
+#tooltip .tt-row { color: #a6adc8; margin: 2px 0; }
+#tooltip .tt-val { color: #cdd6f4; }
+</style>
+</head>
+<body>
+<header>
+  <h1>devtrace</h1>
+  <span class="meta" id="eventCount"></span>
+</header>
+<div id="toolbar">
+  <button id="zoomIn">Zoom In</button>
+  <button id="zoomOut">Zoom Out</button>
+  <button id="resetView">Reset</button>
+  <span class="info" id="zoomInfo"></span>
+</div>
+<div id="timeline">
+  <canvas id="canvas"></canvas>
+</div>
+<div id="tooltip"></div>
+
+<script>
+const COLORS = [
+  "#89b4fa","#a6e3a1","#f9e2af","#fab387","#f38ba8",
+  "#cba6f7","#94e2d5","#74c7ec","#f2cdcd","#eba0ac",
+];
+const CAT_COLORS = { function:"#89b4fa", async_task:"#a6e3a1", db:"#f9e2af", http:"#fab387" };
+const ROW_H = 28, ROW_PAD = 4, LABEL_PAD = 6;
+const MIN_PX_WIDTH = 2;
+
+let events = [], minTs = 0, maxTs = 1, totalDur = 1;
+let zoom = 1, panX = 0, dragging = false, dragStartX = 0, dragPanStart = 0;
+let canvasW = 0, canvasH = 0;
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const tooltip = document.getElementById("tooltip");
+
+function tsToX(ts) { return ((ts - minTs) / totalDur) * canvasW * zoom + panX; }
+function xToTs(x) { return ((x - panX) / (canvasW * zoom)) * totalDur + minTs; }
+
+async function loadTrace() {
+  const resp = await fetch("trace.json");
+  const data = await resp.json();
+  events = (data.traceEvents || data).filter(e => e.ph === "X");
+  if (!events.length) { document.getElementById("eventCount").textContent = "No events"; return; }
+  document.getElementById("eventCount").textContent = events.length + " events";
+
+  // Assign rows by depth
+  events.forEach(e => { e._row = e.args?.depth ?? 0; });
+
+  minTs = Math.min(...events.map(e => e.ts));
+  maxTs = Math.max(...events.map(e => e.ts + e.dur));
+  totalDur = maxTs - minTs || 1;
+
+  resize();
+  draw();
+}
+
+function resize() {
+  const maxRow = Math.max(...events.map(e => e._row));
+  canvasW = canvas.parentElement.clientWidth;
+  canvasH = Math.max((maxRow + 1) * ROW_H + ROW_PAD * 2, 300);
+  canvas.width = canvasW * devicePixelRatio;
+  canvas.height = canvasH * devicePixelRatio;
+  canvas.style.width = canvasW + "px";
+  canvas.style.height = canvasH + "px";
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvasW, canvasH);
+
+  // Grid lines
+  const step = niceStep(totalDur / zoom / 8);
+  const startTs = Math.floor(xToTs(0) / step) * step;
+  ctx.strokeStyle = "#313244";
+  ctx.lineWidth = 0.5;
+  ctx.fillStyle = "#6c7086";
+  ctx.font = "10px monospace";
+  for (let ts = startTs; ts <= xToTs(canvasW); ts += step) {
+    const x = tsToX(ts);
+    if (x < 0 || x > canvasW) continue;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvasH); ctx.stroke();
+    ctx.fillText(fmtTime(ts - minTs), x + 3, 10);
+  }
+
+  // Events
+  for (const e of events) {
+    const x = tsToX(e.ts);
+    const w = Math.max((e.dur / totalDur) * canvasW * zoom, MIN_PX_WIDTH);
+    const y = ROW_PAD + e._row * ROW_H;
+    if (x + w < 0 || x > canvasW) continue;
+
+    ctx.fillStyle = CAT_COLORS[e.cat] || COLORS[e._row % COLORS.length];
+    ctx.globalAlpha = 0.85;
+    roundRect(ctx, x, y, w, ROW_H - ROW_PAD, 3);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Label
+    if (w > 40) {
+      ctx.fillStyle = "#1e1e2e";
+      ctx.font = "11px -apple-system, sans-serif";
+      const label = e.name.length * 7 > w - LABEL_PAD * 2
+        ? e.name.slice(0, Math.floor((w - LABEL_PAD * 2) / 7)) + "..."
+        : e.name;
+      ctx.fillText(label, x + LABEL_PAD, y + ROW_H / 2 + 1);
+    }
+  }
+
+  document.getElementById("zoomInfo").textContent =
+    `Zoom: ${zoom.toFixed(1)}x | Range: ${fmtTime(totalDur)}`;
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.lineTo(x + w - r, y);
+  c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r);
+  c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h);
+  c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r);
+  c.quadraticCurveTo(x, y, x + r, y);
+  c.closePath();
+}
+
+function fmtTime(us) {
+  if (us >= 1_000_000) return (us / 1_000_000).toFixed(2) + " s";
+  if (us >= 1_000) return (us / 1_000).toFixed(2) + " ms";
+  return us.toFixed(0) + " us";
+}
+
+function niceStep(rough) {
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  const norm = rough / mag;
+  if (norm <= 1) return mag;
+  if (norm <= 2) return 2 * mag;
+  if (norm <= 5) return 5 * mag;
+  return 10 * mag;
+}
+
+function hitTest(mx, my) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    const x = tsToX(e.ts);
+    const w = Math.max((e.dur / totalDur) * canvasW * zoom, MIN_PX_WIDTH);
+    const y = ROW_PAD + e._row * ROW_H;
+    if (mx >= x && mx <= x + w && my >= y && my <= y + ROW_H - ROW_PAD) return e;
+  }
+  return null;
+}
+
+canvas.addEventListener("mousemove", e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const hit = hitTest(mx, my);
+  if (hit) {
+    tooltip.style.display = "block";
+    tooltip.style.left = (e.clientX + 12) + "px";
+    tooltip.style.top = (e.clientY + 12) + "px";
+    tooltip.innerHTML = `
+      <div class="tt-name">${hit.name}</div>
+      <div class="tt-row">Category: <span class="tt-val">${hit.cat}</span></div>
+      <div class="tt-row">Duration: <span class="tt-val">${fmtTime(hit.dur)}</span></div>
+      <div class="tt-row">Start: <span class="tt-val">${fmtTime(hit.ts - minTs)}</span></div>
+      <div class="tt-row">Depth: <span class="tt-val">${hit.args?.depth ?? "?"}</span></div>
+      ${hit.args?.sql ? `<div class="tt-row">SQL: <span class="tt-val">${hit.args.sql}</span></div>` : ""}
+    `;
+  } else {
+    tooltip.style.display = "none";
+  }
+  if (dragging) {
+    panX = dragPanStart + (e.clientX - dragStartX);
+    draw();
+  }
+});
+
+canvas.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+
+canvas.addEventListener("mousedown", e => {
+  dragging = true; dragStartX = e.clientX; dragPanStart = panX;
+  canvas.style.cursor = "grabbing";
+});
+window.addEventListener("mouseup", () => { dragging = false; canvas.style.cursor = "default"; });
+
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const tsBefore = xToTs(mx);
+  zoom *= e.deltaY < 0 ? 1.2 : 1 / 1.2;
+  zoom = Math.max(0.1, Math.min(zoom, 1000));
+  panX = mx - ((tsBefore - minTs) / totalDur) * canvasW * zoom;
+  draw();
+}, { passive: false });
+
+document.getElementById("zoomIn").onclick = () => {
+  const center = canvasW / 2;
+  const ts = xToTs(center);
+  zoom *= 1.5;
+  panX = center - ((ts - minTs) / totalDur) * canvasW * zoom;
+  draw();
+};
+document.getElementById("zoomOut").onclick = () => {
+  const center = canvasW / 2;
+  const ts = xToTs(center);
+  zoom = Math.max(0.1, zoom / 1.5);
+  panX = center - ((ts - minTs) / totalDur) * canvasW * zoom;
+  draw();
+};
+document.getElementById("resetView").onclick = () => { zoom = 1; panX = 0; draw(); };
+
+window.addEventListener("resize", () => { resize(); draw(); });
+loadTrace();
+</script>
+</body>
+</html>
